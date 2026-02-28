@@ -81,26 +81,67 @@ PERSONAS = {
 # ── Claude CLI Helper ───────────────────────────────────────────────────────────
 
 
-def call_agent(system: str, user_msg: str, label: str, model: str = "sonnet") -> str:
-    """Call claude --print with a system prompt and user message."""
+BACKENDS = {
+    "claude": {
+        "check": ["claude", "--version"],
+        "install": "npm install -g @anthropic-ai/claude-code",
+    },
+    "codex": {
+        "check": ["codex", "--version"],
+        "install": "npm install -g @openai/codex",
+    },
+    "gemini": {
+        "check": ["gemini", "--version"],
+        "install": "npm install -g @google/gemini-cli",
+    },
+}
+
+
+def _build_cmd(backend: str, system: str, user_msg: str, model: str) -> tuple[list[str], str | None]:
+    """Build the CLI command and optional stdin for the given backend."""
+    combined_prompt = f"{system}\n\n---\n\n{user_msg}"
+
+    if backend == "claude":
+        return [
+            "claude", "--print",
+            "--model", model,
+            "--output-format", "text",
+            "--no-session-persistence",
+            "--append-system-prompt", system,
+            user_msg,
+        ], None
+    elif backend == "codex":
+        # Codex exec reads prompt from positional arg or stdin
+        return [
+            "codex", "exec",
+            "--model", model,
+            "--quiet",
+            combined_prompt,
+        ], None
+    elif backend == "gemini":
+        # Gemini CLI: prompt as positional arg
+        return [
+            "gemini", "-p", combined_prompt,
+        ], None
+    else:
+        raise ValueError(f"Unknown backend: {backend}")
+
+
+def call_agent(system: str, user_msg: str, label: str, model: str = "sonnet",
+               backend: str = "claude") -> str:
+    """Call a coding agent CLI with a system prompt and user message."""
     print(f"  ⏳ {label}...", end=" ", flush=True)
     t0 = time.time()
 
-    cmd = [
-        "claude", "--print",
-        "--model", model,
-        "--output-format", "text",
-        "--no-session-persistence",
-        "--append-system-prompt", system,
-        user_msg,
-    ]
+    cmd, stdin_data = _build_cmd(backend, system, user_msg, model)
 
     try:
         result = subprocess.run(
             cmd,
             capture_output=True,
             text=True,
-            timeout=120,
+            input=stdin_data,
+            timeout=180,
         )
         if result.returncode != 0:
             print(f"FAILED")
@@ -114,10 +155,11 @@ def call_agent(system: str, user_msg: str, label: str, model: str = "sonnet") ->
 
     except subprocess.TimeoutExpired:
         print(f"TIMEOUT")
-        return "[Agent timed out after 120s]"
+        return "[Agent timed out after 180s]"
     except FileNotFoundError:
-        print(f"FAILED — 'claude' CLI not found")
-        print("Error: 'claude' CLI not found. Install Claude Code: npm install -g @anthropic-ai/claude-code", file=sys.stderr)
+        info = BACKENDS.get(backend, {})
+        print(f"FAILED — '{backend}' CLI not found")
+        print(f"Error: '{backend}' CLI not found. Install: {info.get('install', 'unknown')}", file=sys.stderr)
         sys.exit(1)
 
 
@@ -125,7 +167,7 @@ def call_agent(system: str, user_msg: str, label: str, model: str = "sonnet") ->
 
 
 def run_debate(question: str, persona_keys: list[str], personas: dict, rounds: int,
-               context: str, model: str) -> str:
+               context: str, model: str, backend: str = "claude") -> str:
     ctx_block = f"\n\n## Additional Context\n{context}" if context else ""
     sections = []
     sections.append(f"# Red Team Analysis\n\n**Question:** {question}\n\n**Personas:** {', '.join(p['name'] for p in [personas[k] for k in persona_keys])}\n**Rounds:** {rounds}\n**Model:** {model}\n")
@@ -137,7 +179,7 @@ def run_debate(question: str, persona_keys: list[str], personas: dict, rounds: i
     for key in persona_keys:
         p = personas[key]
         prompt = f"Analyze this question from your perspective. Give a clear position with reasoning (3-5 paragraphs).\n\n**Question:** {question}{ctx_block}"
-        text = call_agent(p["system"], prompt, f"{p['name']} proposal", model)
+        text = call_agent(p["system"], prompt, f"{p['name']} proposal", model, backend)
         proposals[key] = text
         sections.append(f"### {p['name']} ({p['description']})\n\n{text}\n")
 
@@ -157,7 +199,7 @@ def run_debate(question: str, persona_keys: list[str], personas: dict, rounds: i
                 f"Be specific: what's wrong, what's missing, what risks do they ignore? "
                 f"Also note where you agree (if anywhere). 2-4 paragraphs per critique.{ctx_block}"
             )
-            text = call_agent(p["system"], prompt, f"{p['name']} critique", model)
+            text = call_agent(p["system"], prompt, f"{p['name']} critique", model, backend)
             critique_history[key].append(text)
             sections.append(f"### {p['name']}\n\n{text}\n")
 
@@ -178,7 +220,7 @@ def run_debate(question: str, persona_keys: list[str], personas: dict, rounds: i
             f"Refine your position. Incorporate valid critiques, defend where you still disagree, "
             f"and sharpen your recommendation. 3-5 paragraphs.{ctx_block}"
         )
-        text = call_agent(p["system"], prompt, f"{p['name']} refinement", model)
+        text = call_agent(p["system"], prompt, f"{p['name']} refinement", model, backend)
         refined[key] = text
         sections.append(f"### {p['name']}\n\n{text}\n")
 
@@ -199,7 +241,7 @@ def run_debate(question: str, persona_keys: list[str], personas: dict, rounds: i
             f"Respond in EXACTLY this format, one per line:\n"
             + "\n".join(f"{n}: <score>" for n in names)
         )
-        text = call_agent(p["system"], prompt, f"{p['name']} scoring", model)
+        text = call_agent(p["system"], prompt, f"{p['name']} scoring", model, backend)
         score_results[key] = text
         sections.append(f"### {p['name']}\n\n{text}\n")
 
@@ -223,7 +265,7 @@ def run_debate(question: str, persona_keys: list[str], personas: dict, rounds: i
         f"6. **Synthesized Recommendation** (your actual recommendation with reasoning — be decisive)\n"
         f"7. **Next Steps** (concrete actions if proceeding)\n"
     )
-    synthesis = call_agent(synthesis_system, synthesis_prompt, "Synthesis agent", model)
+    synthesis = call_agent(synthesis_system, synthesis_prompt, "Synthesis agent", model, backend)
     sections.append(f"---\n## Synthesis & Decision Brief\n\n{synthesis}\n")
 
     return "\n".join(sections)
@@ -241,6 +283,8 @@ def main():
     parser.add_argument("--context-file", "-c", help="Path to additional context file")
     parser.add_argument("--custom-personas", help="Path to custom personas JSON file")
     parser.add_argument("--model", "-m", default="sonnet", help="Model to use (default: sonnet)")
+    parser.add_argument("--backend", "-b", default="claude", choices=["claude", "codex", "gemini"],
+                        help="CLI backend: claude (default), codex, or gemini")
     parser.add_argument("--list-personas", action="store_true", help="List available personas and exit")
     args = parser.parse_args()
 
@@ -280,11 +324,12 @@ def main():
         print("Error: need at least 2 personas for a debate.", file=sys.stderr)
         sys.exit(1)
 
-    # Check claude CLI is available
+    # Check backend CLI is available
+    backend_info = BACKENDS.get(args.backend, {})
     try:
-        subprocess.run(["claude", "--version"], capture_output=True, timeout=5)
+        subprocess.run(backend_info["check"], capture_output=True, timeout=10)
     except FileNotFoundError:
-        print("Error: 'claude' CLI not found. Install: npm install -g @anthropic-ai/claude-code", file=sys.stderr)
+        print(f"Error: '{args.backend}' CLI not found. Install: {backend_info.get('install', 'unknown')}", file=sys.stderr)
         sys.exit(1)
 
     # Load context
@@ -301,10 +346,10 @@ def main():
     print(f"   Personas: {', '.join(persona_keys)}")
     print(f"   Rounds: {args.rounds}")
     print(f"   Model: {args.model}")
-    print(f"   Backend: claude CLI (Max subscription)")
+    print(f"   Backend: {args.backend}")
 
     try:
-        result = run_debate(args.question, persona_keys, personas, args.rounds, context, args.model)
+        result = run_debate(args.question, persona_keys, personas, args.rounds, context, args.model, args.backend)
     except KeyboardInterrupt:
         print("\n\nAborted by user.")
         sys.exit(1)

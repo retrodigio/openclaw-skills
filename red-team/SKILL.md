@@ -14,8 +14,12 @@ Stress-test any decision by having AI agents with conflicting worldviews debate 
 
 ## Prerequisites
 
-- **Claude Code CLI** (`claude`) — uses your Max subscription OAuth, no API key needed
-- No pip dependencies required
+One of these coding agent CLIs (uses your existing subscription — no API key needed):
+- **Claude Code** (default): `claude` — `npm i -g @anthropic-ai/claude-code`
+- **Codex**: `codex` — `npm i -g @openai/codex`
+- **Gemini**: `gemini` — `npm i -g @google/gemini-cli`
+
+No Python dependencies beyond the standard library.
 
 ## Quick Start
 
@@ -102,7 +106,8 @@ Use with `--custom-personas /path/to/file.json`. Custom personas merge with buil
 | `--output`, `-o` | stdout | Output file path |
 | `--context-file`, `-c` | none | Additional context file |
 | `--custom-personas` | none | Custom personas JSON |
-| `--model`, `-m` | sonnet | Model alias (sonnet, opus, haiku) |
+| `--model`, `-m` | sonnet | Model alias (sonnet, opus, haiku, gpt-4o, etc.) |
+| `--backend`, `-b` | claude | CLI backend: claude, codex, or gemini |
 | `--list-personas` | — | List personas and exit |
 
 ## Output Structure
